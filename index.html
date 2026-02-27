@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GTA City Overdrive Pro</title>
+    <link rel="manifest" href="manifest.json">
+    <style>
+        body { margin: 0; overflow: hidden; background: #222; font-family: 'Segoe UI', sans-serif; touch-action: none; }
+        canvas { display: block; }
+        
+        /* UI SUPERIOR */
+        #ui-top { position: absolute; top: 15px; left: 15px; right: 15px; display: flex; justify-content: space-between; align-items: flex-start; z-index: 10; pointer-events: none; }
+        #stats { color: #2ecc71; font-size: 18px; text-shadow: 2px 2px #000; }
+        
+        /* VELOCÍMETRO SUPERIOR ESQUERDO */
+        #dashboard { background: rgba(0,0,0,0.7); padding: 10px; border-radius: 10px; border-left: 5px solid #2ecc71; pointer-events: none; }
+        #speed-label { color: #fff; font-size: 12px; margin-bottom: 2px; }
+        #kmh { color: #fff; font-size: 24px; font-weight: bold; }
+        #nitro-bar { width: 100px; height: 8px; background: #444; margin-top: 5px; border-radius: 4px; overflow: hidden; }
+        #nitro-fill { width: 100%; height: 100%; background: #3498db; transition: width 0.1s; }
+
+        /* BOTÕES DE INTERAÇÃO */
+        #btn-pause { position: absolute; top: 15px; left: 50%; transform: translateX(-50%); pointer-events: auto; padding: 10px 20px; background: #f1c40f; border: none; border-radius: 5px; font-weight: bold; cursor: pointer; }
+        
+        #guide-arrow { position: absolute; top: 70px; left: 50%; transform: translateX(-50%); color: #f1c40f; font-size: 40px; text-shadow: 0 0 10px #000; pointer-events: none; }
+
+        /* CAMADA DE CONTROLES */
+        .controls-layer { position: absolute; bottom: 20px; width: 100%; display: flex; justify-content: space-between; align-items: flex-end; padding: 0 20px; box-sizing: border-box; z-index: 20; }
+
+        /* JOYSTICK */
+        #joy-base { width: 110px; height: 110px; background: rgba(255,255,255,0.1); border: 2px solid rgba(255,255,255,0.3); border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+        #joy-stick { width: 45px; height: 45px; background: #2ecc71; border-radius: 50%; }
+
+        /* PAINEL DE BOTÕES DIREITO */
+        .action-grid { display: grid; grid-template-columns: repeat(2, 70px); gap: 10px; }
+        .btn { width: 70px; height: 70px; background: rgba(0,0,0,0.6); border: 2px solid #fff; border-radius: 12px; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: bold; user-select: none; }
+        .btn:active { background: #2ecc71; }
+        .btn-turbo { background: rgba(52, 152, 219, 0.6); border-color: #3498db; }
+        .btn-brake { background: rgba(231, 76, 60, 0.6); border-color: #e74c3c; grid-column: span 2; height: 50px; }
+    </style>
+</head>
+<body>
+    <div id="ui-top">
+        <div id="dashboard">
+            <div id="speed-label">VELOCIDADE</div>
+            <div id="kmh">0 <small>KM/H</small></div>
+            <div id="speed-label">NITRO</div>
+            <div id="nitro-bar"><div id="nitro-fill"></div></div>
+        </div>
+        <div id="stats">PONTOS: <span id="score">0</span><br>FASE: <span id="fase">1</span></div>
+    </div>
+
+    <button id="btn-pause" onclick="togglePause()">PAUSE</button>
+    <div id="guide-arrow">⬆</div>
+    
+    <canvas id="game"></canvas>
+    
+    <div class="controls-layer">
+        <div id="joy-base"><div id="joy-stick"></div></div>
+
+        <div class="action-grid">
+            <div class="btn btn-turbo" id="btnTurbo">TURBO</div>
+            <div class="btn" id="btnUp">GO</div>
+            <div class="btn" id="btnDown">RÉ</div>
+            <div class="btn btn-brake" id="btnBrake">FREIO ABS</div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('game');
+        const ctx = canvas.getContext('2d');
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+
+        let game = { score: 0, level: 1, world: 5000, paused: false, nitro: 100 };
+        let car = { x: 2500, y: 2500, w: 42, h: 22, angle: 0, speed: 0, accel: 0.18, friction: 0.96, brake: 0.25, turn: 0.06 };
+        let camera = { x: 0, y: 0 };
+        let buildings = [], peds = [], bridges = [], slot = { x: 0, y: 0 };
+        const keys = { up: false, down: false, left: false, right: false, turbo: false, brake: false };
+
+        // Sons
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let engineOsc = null, engineGain = null;
+
+        function togglePause() { 
+            game.paused = !game.paused; 
+            document.getElementById('btn-pause').innerText = game.paused ? "RESUME" : "PAUSE";
+        }
+
+        function startEngine() {
+            if (engineOsc) return;
+            engineOsc = audioCtx.createOscillator();
+            engineGain = audioCtx.createGain();
+            engineOsc.type = 'sawtooth';
+            engineOsc.connect(engineGain);
+            engineGain.connect(audioCtx.destination);
+            engineOsc.start();
+        }
+
+        // Setup Controles
+        function setupBtn(id, key) {
+            const b = document.getElementById(id);
+            const press = (e) => { e.preventDefault(); keys[key] = true; if(audioCtx.state === 'suspended') audioCtx.resume(); startEngine(); };
+            const release = (e) => { e.preventDefault(); keys[key] = false; };
+            b.addEventListener('touchstart', press); b.addEventListener('touchend', release);
+            b.addEventListener('mousedown', press); b.addEventListener('mouseup', release);
+        }
+        setupBtn('btnUp', 'up'); setupBtn('btnDown', 'down'); setupBtn('btnTurbo', 'turbo'); setupBtn('btnBrake', 'brake');
+
+        // Joystick
+        const joyBase = document.getElementById('joy-base');
+        const joyStick = document.getElementById('joy-stick');
+        let joyActive = false;
+
+        joyBase.addEventListener('touchstart', (e) => { joyActive = true; });
+        window.addEventListener('touchmove', (e) => {
+            if (!joyActive) return;
+            const t = e.touches[0];
+            const rect = joyBase.getBoundingClientRect();
+            const cx = rect.left + rect.width/2, cy = rect.top + rect.height/2;
+            const dx = t.clientX - cx, dy = t.clientY - cy;
+            const dist = Math.min(Math.sqrt(dx*dx + dy*dy), 45);
+            const ang = Math.atan2(dy, dx);
+            joyStick.style.transform = `translate(${Math.cos(ang)*dist}px, ${Math.sin(ang)*dist}px)`;
+            keys.left = dx < -15; keys.right = dx > 15;
+        });
+        window.addEventListener('touchend', () => { joyActive = false; joyStick.style.transform = 'translate(0,0)'; keys.left = keys.right = false; });
+
+        function initCity() {
+            buildings = []; peds = []; bridges = [];
+            for (let i = 0; i < 60; i++) {
+                buildings.push({ x: Math.random()*game.world, y: Math.random()*game.world, w: 150+Math.random()*200, h: 150+Math.random()*200, color: `hsl(${Math.random()*360}, 10%, 40%)` });
+            }
+            slot = { x: 500 + Math.random()*4000, y: 500 + Math.random()*4000 };
+        }
+
+        function update() {
+            if (game.paused) return;
+
+            // Lógica de Movimento
+            let currentAccel = car.accel;
+            if (keys.turbo && game.nitro > 0) {
+                currentAccel *= 3;
+                game.nitro -= 0.5;
+            } else if (game.nitro < 100) {
+                game.nitro += 0.1;
+            }
+            document.getElementById('nitro-fill').style.width = game.nitro + "%";
+
+            if (keys.up) car.speed += currentAccel;
+            if (keys.down) car.speed -= car.brake;
+            if (keys.brake) car.speed *= 0.8; // Freio ABS
+
+            if (Math.abs(car.speed) > 0.1) {
+                const d = car.speed > 0 ? 1 : -1;
+                if (keys.left) car.angle -= car.turn * d;
+                if (keys.right) car.angle += car.turn * d;
+            }
+
+            car.speed *= car.friction;
+            car.x += Math.cos(car.angle) * car.speed;
+            car.y += Math.sin(car.angle) * car.speed;
+
+            document.getElementById('kmh').innerText = Math.round(Math.abs(car.speed) * 15);
+            
+            // Seta HUD
+            const angSlot = Math.atan2(slot.y - car.y, slot.x - car.x);
+            document.getElementById('guide-arrow').style.transform = `translateX(-50%) rotate(${angSlot + Math.PI/2}rad)`;
+
+            // Colisões e Vitória
+            buildings.forEach(b => {
+                if (car.x > b.x && car.x < b.x + b.w && car.y > b.y && car.y < b.y + b.h) {
+                    car.speed = -car.speed * 0.4;
+                    if(navigator.vibrate) navigator.vibrate(30);
+                }
+            });
+
+            if (Math.hypot(car.x - slot.x, car.y - slot.y) < 40 && Math.abs(car.speed) < 0.2) {
+                game.level++; game.score += 500;
+                document.getElementById('score').innerText = game.score;
+                document.getElementById('fase').innerText = game.level;
+                initCity();
+            }
+            camera.x = car.x - canvas.width/2;
+            camera.y = car.y - canvas.height/2;
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.save();
+            ctx.translate(-camera.x, -camera.y);
+
+            ctx.fillStyle = "#34495e"; ctx.fillRect(0, 0, game.world, game.world);
+
+            // Vaga
+            ctx.fillStyle = "rgba(241, 196, 15, 0.4)";
+            ctx.fillRect(slot.x-30, slot.y-20, 60, 40);
+
+            buildings.forEach(b => { ctx.fillStyle=b.color; ctx.fillRect(b.x, b.y, b.w, b.h); });
+
+            // Carro
+            ctx.save();
+            ctx.translate(car.x, car.y); ctx.rotate(car.angle);
+            ctx.fillStyle = keys.turbo && game.nitro > 0 ? "#e67e22" : "#3498db"; 
+            ctx.fillRect(-car.w/2, -car.h/2, car.w, car.h);
+            ctx.fillStyle = "#fff"; ctx.fillRect(car.w/2-6, -car.h/2+2, 6, 5); ctx.fillRect(car.w/2-6, car.h/2-7, 6, 5);
+            ctx.restore();
+
+            ctx.restore();
+            update();
+            requestAnimationFrame(draw);
+        }
+
+        initCity();
+        draw();
+    </script>
+</body>
+</html>
